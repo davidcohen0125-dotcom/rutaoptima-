@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RutaOptima</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#f4f6f8;color:#1f2933}
+  .wrap{max-width:1040px;margin:0 auto}
+  header{background:#0b5cad;color:#fff;padding:16px 24px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+  .brand{display:flex;align-items:center;gap:10px}
+  .brand .t1{font-size:20px;font-weight:700}
+  .brand .t2{font-size:12px;opacity:.85}
+  .tag{font-size:12px;background:rgba(255,255,255,.15);padding:6px 12px;border-radius:20px}
+  .cols{display:flex;gap:16px;padding:20px 24px;align-items:flex-start;flex-wrap:wrap}
+  .card{background:#fff;border-radius:12px;padding:16px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+  .side{flex:0 0 320px}
+  .main{flex:1;min-width:320px}
+  h3{font-weight:700;margin:0 0 10px;font-size:14px}
+  .hint{font-size:11px;color:#7b8794;margin-bottom:8px}
+  #list{max-height:260px;overflow:auto}
+  .row{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #f0f2f5;font-size:13px}
+  .badge{color:#fff;min-width:20px;height:20px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700}
+  .del{color:#cf5050;cursor:pointer;font-weight:700}
+  .addrow{display:flex;gap:6px;margin-top:10px}
+  input{flex:1;padding:8px;border:1px solid #cbd2d9;border-radius:8px;font-size:12px}
+  input.err{border-color:#cf5050;background:#fff5f5}
+  button{border:none;border-radius:8px;font-weight:600;cursor:pointer}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .btnadd{background:#0b5cad;color:#fff;padding:8px 12px}
+  .btnopt{margin-top:8px;width:100%;background:#12a150;color:#fff;padding:11px;font-weight:700}
+  .btnclr{margin-top:6px;width:100%;background:#e4e7eb;color:#3e4c59;padding:8px}
+  #map{width:100%;background:#eef3f8;border-radius:8px;border:1px solid #dce4ec;cursor:crosshair}
+  .metrics{display:flex;gap:12px;margin-top:14px}
+  .metric{flex:1;border-radius:8px;padding:12px;text-align:center}
+  .metric .v{font-size:22px;font-weight:800}
+  .metric .l{font-size:11px;color:#52606d}
+  .msg{margin-top:12px;font-size:12px;color:#52606d;background:#f4f6f8;padding:10px;border-radius:8px}
+  .msg.error{background:#fff5f5;color:#cf5050}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><div style="font-size:26px">&#128666;</div>
+      <div><div class="t1">RutaOptima</div><div class="t2">Planificador de rutas de reparto &middot; v1.1</div></div></div>
+    <div class="tag">Algoritmo: Vecino mas cercano + 2-opt</div>
+  </header>
+  <div class="cols">
+    <div class="card side">
+      <h3>Paradas (<span id="count">0</span>)</h3>
+      <div class="hint">Haz clic en el mapa para anadir una parada, o usa el boton. La parada 0 es el almacen (origen).</div>
+      <div id="list"></div>
+      <div class="addrow"><input id="addr" placeholder="Nombre de direccion" maxlength="40"><button class="btnadd" id="btnAdd">+</button></div>
+      <button class="btnopt" id="btnOpt">&#9654; Optimizar ruta</button>
+      <button class="btnclr" id="btnClear">Limpiar todo</button>
+    </div>
+    <div class="card main">
+      <h3>Mapa de ruta <span id="mapstate" style="font-weight:400;color:#7b8794;font-size:12px">(sin optimizar)</span></h3>
+      <svg id="map" viewBox="0 0 560 340"></svg>
+      <div class="metrics">
+        <div class="metric" style="background:#eef7ff"><div class="v" id="mDist" style="color:#0b5cad">- km</div><div class="l">Distancia total</div></div>
+        <div class="metric" style="background:#eefbf3"><div class="v" id="mStops" style="color:#12a150">0</div><div class="l">Paradas</div></div>
+        <div class="metric" style="background:#fff7ec"><div class="v" id="mTime" style="color:#c47f17">- s</div><div class="l">Tiempo de calculo</div></div>
+      </div>
+      <div class="msg" id="msg">Anade paradas y pulsa "Optimizar ruta".</div>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     RutaOptima - Planificador de rutas de reparto
+     Arquitectura por responsabilidades:
+       1. MODELO DE DATOS  -> estado (stops, order) + geometria
+       2. ALGORITMOS       -> nearestNeighbor + twoOpt (heuristicas TSP)
+       3. RENDER (UI)      -> renderList + renderMap (solo pintan estado)
+       4. VALIDACION       -> reglas de entrada y casos borde
+       5. EVENTOS          -> conectan la UI con el modelo
+     La logica de calculo NO toca el DOM y el render NO calcula rutas:
+     esa separacion permite probar los algoritmos de forma aislada.
+     ============================================================ */
+
+  // ---- Constantes de configuracion -------------------------------------
+  var W = 560, H = 340;      // dimensiones logicas del lienzo SVG (viewBox)
+  var PAD = 30;              // margen para colocar paradas aleatorias
+  var KM = 0.08;             // factor px->km (escala simulada del mapa)
+  var MIN_STOPS = 3;         // minimo requerido para que 2-opt tenga sentido
+  var MIN_SEP = 8;           // separacion minima en px: coordenadas mas
+                             // cercanas se consideran la misma parada (caso borde)
+
+  // ---- 1. MODELO DE DATOS ----------------------------------------------
+  var stops = [];            // [{name, x, y}] -> indice 0 = almacen/origen
+  var order = null;          // permutacion de indices con la ruta; null = sin optimizar
+
+  function $(id){ return document.getElementById(id); }
+
+  // Distancia euclidiana entre dos paradas, convertida a "km" por el factor KM.
+  function dist(a, b){
+    var dx = a.x - b.x, dy = a.y - b.y;
+    return Math.sqrt(dx * dx + dy * dy) * KM;
+  }
+
+  // Longitud total de un recorrido CERRADO (regresa al almacen con %length).
+  function routeLen(o){
+    var d = 0;
+    for (var i = 0; i < o.length; i++){
+      d += dist(stops[o[i]], stops[o[(i + 1) % o.length]]);
+    }
+    return d;
+  }
+
+  // ---- 2. ALGORITMOS ---------------------------------------------------
+
+  /* Vecino Mas Cercano: construye una ruta inicial partiendo del almacen (0)
+     y saltando siempre a la parada no visitada mas proxima.
+     Complejidad O(n^2): por cada una de las n paradas busca el minimo entre
+     las restantes. Es una heuristica: rapida pero no garantiza el optimo. */
+  function nearestNeighbor(){
+    var n = stops.length, used = new Array(n).fill(false), o = [0];
+    used[0] = true;
+    for (var k = 1; k < n; k++){
+      var last = o[o.length - 1], best = -1, bd = Infinity;
+      for (var j = 0; j < n; j++){
+        if (!used[j]){
+          var d = dist(stops[last], stops[j]);
+          if (d < bd){ bd = d; best = j; }
+        }
+      }
+      o.push(best);
+      used[best] = true;
+    }
+    return o;
+  }
+
+  /* 2-opt: mejora la ruta invirtiendo segmentos mientras acorten la distancia.
+     OPTIMIZACION vs. version ingenua: en lugar de reconstruir la ruta y
+     recalcular su longitud COMPLETA en cada intento (lo que anida un tercer
+     O(n) dentro del doble ciclo -> O(n^3) por pasada), evaluamos solo el
+     "delta": las 2 aristas que se rompen contra las 2 que se crean.
+     Un swap conviene si (nuevas - viejas) < 0. Asi cada evaluacion es O(1)
+     y una pasada completa baja de O(n^3) a O(n^2). */
+  function twoOpt(o){
+    var route = o.slice();
+    var n = route.length;
+    var improved = true;
+    while (improved){
+      improved = false;
+      for (var i = 1; i < n - 1; i++){
+        for (var k = i + 1; k < n; k++){
+          // Aristas actuales: (A-B) al inicio del segmento y (C-D) al final.
+          var A = stops[route[i - 1]];
+          var B = stops[route[i]];
+          var C = stops[route[k]];
+          var D = stops[route[(k + 1) % n]];
+          // Al invertir B..C, las nuevas aristas serian (A-C) y (B-D).
+          var delta = (dist(A, C) + dist(B, D)) - (dist(A, B) + dist(C, D));
+          if (delta < -1e-9){                 // mejora real (tolerancia numerica)
+            reverse(route, i, k);             // invertimos el segmento in-place
+            improved = true;
+          }
+        }
+      }
+    }
+    return route;
+  }
+
+  // Invierte route[i..k] en el lugar (helper del 2-opt).
+  function reverse(route, i, k){
+    while (i < k){
+      var tmp = route[i]; route[i] = route[k]; route[k] = tmp;
+      i++; k--;
+    }
+  }
+
+  // ---- 3. RENDER (solo pinta el estado; no calcula nada) ---------------
+
+  function renderList(){
+    $('count').textContent = stops.length;
+    $('mStops').textContent = stops.length;
+    var h = '';
+    for (var i = 0; i < stops.length; i++){
+      var color = (i === 0) ? '#c47f17' : '#0b5cad';   // almacen en ambar
+      h += '<div class="row">' +
+             '<span class="badge" style="background:' + color + '">' + i + '</span>' +
+             '<span style="flex:1">' + escapeHtml(stops[i].name) + '</span>' +
+             (i === 0 ? '' : '<span class="del" data-del="' + i + '">&#10005;</span>') +
+           '</div>';
+    }
+    $('list').innerHTML = h;
+    var dels = $('list').querySelectorAll('[data-del]');
+    for (var d = 0; d < dels.length; d++){
+      dels[d].onclick = function(){
+        stops.splice(+this.getAttribute('data-del'), 1);
+        order = null;              // eliminar una parada invalida la ruta -> reoptimizar
+        refresh();
+      };
+    }
+  }
+
+  function renderMap(){
+    var h = '';
+    // Mapa inverso posicion-en-ruta: evita usar order.indexOf(i) (O(n))
+    // dentro del ciclo de dibujo, que convertia el render en O(n^2).
+    var pos = null;
+    if (order){
+      pos = new Array(stops.length);
+      for (var r = 0; r < order.length; r++){ pos[order[r]] = r; }
+    }
+    if (order && order.length > 1){
+      var pts = order.map(function(i){ return stops[i]; });
+      var path = 'M ' + pts.map(function(q){ return q.x + ' ' + q.y; }).join(' L ') + ' Z';
+      h += '<path d="' + path + '" fill="none" stroke="#12a150" stroke-width="2.5" stroke-dasharray="5 4"/>';
+    }
+    for (var i = 0; i < stops.length; i++){
+      var s = stops[i];
+      var label = order ? pos[i] : i;      // etiqueta = orden de visita si hay ruta
+      var color = (i === 0) ? '#c47f17' : '#0b5cad';
+      h += '<circle cx="' + s.x + '" cy="' + s.y + '" r="12" fill="' + color + '"/>' +
+           '<text x="' + s.x + '" y="' + (s.y + 4) + '" fill="#fff" font-size="11" ' +
+           'font-weight="700" text-anchor="middle">' + label + '</text>';
+    }
+    $('map').innerHTML = h;
+  }
+
+  // Refresca ambas vistas y, si no hay ruta, resetea las metricas.
+  function refresh(){
+    renderList();
+    renderMap();
+    if (!order){
+      $('mapstate').textContent = '(sin optimizar)';
+      $('mDist').textContent = '- km';
+      $('mTime').textContent = '- s';
+    }
+  }
+
+  // ---- 4. VALIDACION Y CASOS BORDE -------------------------------------
+
+  // Escapa texto del usuario antes de inyectarlo como HTML (evita romper la UI).
+  function escapeHtml(str){
+    return String(str).replace(/[&<>"']/g, function(c){
+      return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c];
+    });
+  }
+
+  // Muestra un mensaje al usuario; isError cambia el estilo a rojo.
+  function showMsg(html, isError){
+    var m = $('msg');
+    m.innerHTML = html;
+    m.className = isError ? 'msg error' : 'msg';
+  }
+
+  /* Reglas de entrada antes de aceptar una parada nueva:
+       - coordenadas dentro del lienzo,
+       - no colocarla practicamente encima de otra (MIN_SEP) -> caso borde
+         "coordenadas muy cercanas" / "paradas repetidas".
+     Devuelve null si es valida, o un texto de error si no lo es. */
+  function validateStop(x, y){
+    if (x < 0 || x > W || y < 0 || y > H){
+      return 'La parada queda fuera del area del mapa.';
+    }
+    for (var i = 0; i < stops.length; i++){
+      var dx = stops[i].x - x, dy = stops[i].y - y;
+      if (Math.sqrt(dx * dx + dy * dy) < MIN_SEP){
+        return 'Ya existe una parada casi en esa posicion (parada ' + i + ').';
+      }
+    }
+    return null;
+  }
+
+  // Alta de parada con validacion centralizada.
+  function addStop(name, x, y){
+    // Si no se dan coordenadas, se generan aleatorias dentro del margen PAD.
+    if (x == null){
+      x = PAD + Math.random() * (W - 2 * PAD);
+      y = PAD + Math.random() * (H - 2 * PAD);
+    }
+    var err = validateStop(x, y);
+    if (err){ showMsg(err, true); return false; }
+    stops.push({ name: name || ('Parada ' + stops.length), x: x, y: y });
+    order = null;                 // cualquier alta invalida la ruta previa
+    refresh();
+    return true;
+  }
+
+  // ---- 5. EVENTOS ------------------------------------------------------
+
+  // Clic en el mapa -> convierte coordenadas de pantalla a coordenadas del viewBox.
+  $('map').addEventListener('click', function(e){
+    var r = this.getBoundingClientRect();
+    var x = (e.clientX - r.left) / r.width * W;
+    var y = (e.clientY - r.top) / r.height * H;
+    var name = (stops.length === 0) ? 'Almacen central' : ('Parada ' + stops.length);
+    addStop(name, x, y);
+  });
+
+  $('btnAdd').onclick = function(){
+    var v = $('addr').value.replace(/^\s+|\s+$/g, '');   // trim
+    addStop(v || undefined);      // sin coords -> posicion aleatoria validada
+    $('addr').value = '';
+  };
+
+  $('addr').addEventListener('keydown', function(e){
+    if (e.key === 'Enter') $('btnAdd').click();
+  });
+
+  $('btnClear').onclick = function(){
+    stops = [];
+    order = null;
+    refresh();
+    showMsg('Anade paradas y pulsa "Optimizar ruta".', false);
+  };
+
+  // Optimizar: valida minimo de paradas, corre NN + 2-opt y reporta metricas.
+  $('btnOpt').onclick = function(){
+    if (stops.length < MIN_STOPS){
+      showMsg('Necesitas al menos ' + MIN_STOPS + ' paradas para optimizar.', true);
+      return;
+    }
+    var t0 = performance.now();
+    var nn = nearestNeighbor();            // ruta inicial
+    var initialLen = routeLen(nn);
+    var opt = twoOpt(nn);                  // mejora heuristica
+    var optLen = routeLen(opt);
+    var t1 = performance.now();
+
+    order = opt;
+    refresh();
+    $('mapstate').textContent = '(optimizada)';
+    $('mDist').textContent = optLen.toFixed(1) + ' km';
+    $('mTime').textContent = ((t1 - t0) / 1000).toFixed(3) + ' s';
+
+    // % de mejora respecto a la ruta inicial (nunca deberia ser negativo:
+    // 2-opt solo acepta swaps que reducen la distancia).
+    var improve = initialLen > 0 ? ((initialLen - optLen) / initialLen * 100) : 0;
+    showMsg('&#9989; 2-opt aplicado: mejora del <b>' + improve.toFixed(1) +
+            '%</b> respecto a vecino mas cercano (' + initialLen.toFixed(1) +
+            ' km &rarr; ' + optLen.toFixed(1) + ' km).', false);
+  };
+
+  // ---- Datos de ejemplo (demo inicial) ---------------------------------
+  var seed = [
+    ['Almacen central', 70, 180], ['Av. Reforma 122', 150, 70],
+    ['Calle Juarez 45', 280, 60], ['Insurgentes Sur 900', 410, 90],
+    ['Col. Roma 8', 490, 200], ['Polanco 210', 420, 290],
+    ['Del Valle 33', 270, 300], ['Coyoacan 77', 140, 270],
+    ['Narvarte 12', 330, 180]
+  ];
+  for (var i = 0; i < seed.length; i++){ addStop(seed[i][0], seed[i][1], seed[i][2]); }
+  $('btnOpt').click();   // optimiza la demo al cargar
+})();
+</script>
+</body>
+</html>
